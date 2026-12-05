@@ -125,7 +125,7 @@ def remesh(r: np.ndarray, z: np.ndarray, n_active: int, active_length: float) ->
 class EvolutionConfig:
     radius: float = 50.0            # initial apex radius (nm)
     shank_angle_deg: float = 10.0
-    length_factor: float = 20.0     # shank length = length_factor * radius
+    length_factor: float = 300.0    # shank length = length_factor * radius (long shank -> realistic ICF)
     n_active: int = 160             # panels on the evaporating cap
     beta: float = 25.0              # sharpness of the evaporation rate
     step_nm: float = 0.05           # max recession per step (larger steps go unstable)
@@ -179,8 +179,11 @@ def evolve_step(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig, active_le
 
 def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str | os.PathLike,
                   trajectories: bool = True, n_traj: int = 25, traj_every: int = 1,
-                  progress: bool = True) -> Path:
+                  far_factor: float = 150.0, progress: bool = True) -> Path:
     """Run (or resume) a shape-evolution simulation; one ``step_XXXXX.npz`` per step.
+
+    ``far_factor``: ions are traced to this many apex radii before flying straight.
+    With the default 300 R shank and 150 R tracing the ICF is about 1.35-1.5.
 
     Resumable: re-running with the same ``out_dir`` skips finished steps, so it
     can be launched with ``mem_gate run --resumable``. Each step file is written
@@ -189,7 +192,7 @@ def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str 
     from .trajectory import detector_mapping
 
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    meta = {"config": asdict(cfg), "specimen": [asdict(m) for m in specimen.materials],
+    meta = {"config": asdict(cfg), "far_factor": far_factor, "specimen": [asdict(m) for m in specimen.materials],
             "boundaries": specimen.boundaries}
     meta_path = out / "meta.json"
     if meta_path.exists():
@@ -215,7 +218,7 @@ def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str 
         r_next, z_next, res, sol = evolve_step(r, z, specimen, cfg, active_length)
         extra = {}
         if trajectories and k % traj_every == 0:
-            m = detector_mapping(sol, res.ratio, n_traj=n_traj)
+            m = detector_mapping(sol, res.ratio, n_traj=n_traj, far_factor=far_factor)
             extra = {"map_s": m["s"], "map_theta_launch": m["theta_launch"], "map_theta_det": m["theta_det"]}
         tmp = out / f"step_{k:05d}.tmp.npz"
         np.savez(tmp, r=res.r, z=res.z, r_next=r_next, z_next=z_next, voltage=res.voltage,

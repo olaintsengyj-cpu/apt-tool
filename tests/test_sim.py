@@ -31,7 +31,9 @@ def test_sphere_far_field_and_potential():
 def test_tip_mapping_is_monotonic_and_compressed():
     r, z = tip_profile(30, 10, 600, n=240)
     sol = solve(r, z)
-    m = detector_mapping(sol, sol.sigma / sol.sigma[0], n_traj=6)
+    s_mid = np.cumsum(sol.panels.length) - 0.5 * sol.panels.length
+    ratio = np.where(s_mid < 40, sol.sigma / sol.sigma[0], 0.0)   # cap only
+    m = detector_mapping(sol, ratio, n_traj=6)
     assert np.all(np.diff(m["theta_det"]) > 0)
     icf = m["theta_launch"][1:] / m["theta_det"][1:]
     assert np.all((icf > 1.0) & (icf < 2.0))

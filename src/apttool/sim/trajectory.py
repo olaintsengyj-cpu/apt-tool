@@ -64,10 +64,12 @@ def detector_mapping(sol: FieldSolution, ratio: np.ndarray, n_traj: int = 25,
     p = sol.panels
     rm, zm = p.mid
     s_mid = np.concatenate([[0], np.cumsum(p.length)])[:-1] + 0.5 * p.length
-    # contiguous evaporating region starting at the apex (ignores the far shank end,
-    # where the open edge of the truncated shank carries an artificial field peak)
-    below = np.nonzero(ratio <= min_ratio)[0]
-    last = (below[0] - 1) if len(below) else len(rm) - 1
+    # cover every panel that evaporates (F/F_evap > min_ratio), not only the region
+    # contiguous with the apex: when a high-field phase reaches the apex, the
+    # evaporation moves to the flanks. Pass a ``ratio`` that is zero on the far
+    # shank (run_evolution does), whose open end carries an artificial edge field.
+    active = np.nonzero(ratio > min_ratio)[0]
+    last = int(active.max()) if len(active) else max(len(rm) // 4, 2)
     last = max(last, 2)
     s_launch = np.linspace(0, s_mid[last], n_traj)
     s_launch[0] = 1e-6 * s_mid[last] + 0.25 * p.length[0]
