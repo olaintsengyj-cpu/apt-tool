@@ -90,9 +90,11 @@ try:
     colors = np.where(is_top > 0, "#d62728", "#1f77b4")
     panels = [("truth", df["x_true"].to_numpy(), truth_depth, np.abs(df["y_true"].to_numpy()) < 2)]
     for name, rec in recs.items():
+        if name == "FaCt-sphere":   # still computed and reported, not drawn
+            continue
         off = report[name]["depth_offset_added"]
         panels.append((name + (" (shifted)" if off else ""), rec["x"].to_numpy(), rec["z"].to_numpy() + off, np.abs(rec["y"].to_numpy()) < 2))
-    fig, axs = plt.subplots(1, 4, figsize=(17, 2.0 + 17 / 4 * (FACET_DEPTH + THICKNESS + 16) / 80), sharey=True)
+    fig, axs = plt.subplots(1, 3, figsize=(13, 2.0 + 13 / 3 * (FACET_DEPTH + THICKNESS + 16) / 80), sharey=True)
     g = np.abs(out_fov["y_true"].to_numpy()) < 2
     axs[0].scatter(out_fov["x_true"].to_numpy()[g], out_fov["z_true"].to_numpy()[g], s=0.3, c="#cccccc", rasterized=True)
     for ax, (name, x, dd, s) in zip(axs, panels):
