@@ -118,7 +118,11 @@ class DetectorGrid:
 
     @classmethod
     def regular(cls, tan_max: float, n: int) -> "DetectorGrid":
-        """n x n bins over [-tan_max, tan_max]^2, facet evaluated at bin centres."""
+        """n x n bins over [-tan_max, tan_max]^2, facet evaluated at bin centres.
+
+        This is the recommended grid: bin index, facet position and bin area are
+        all consistent, so para_bin follows from the real bin size.
+        """
         e = np.linspace(-tan_max, tan_max, n + 1)
         c = 0.5 * (e[1:] + e[:-1])
         # digitize with interior edges -> 0..n-1
@@ -130,6 +134,9 @@ class DetectorGrid:
 
         Edges: ``linspace(min, max, bins)`` of the data, ``np.digitize(..., right=True)``;
         arrays of size (bins+1)^2; facet nodes ``linspace(-tan_max, tan_max, bins+1)``.
+        Kept only to reproduce old results: the bin width ((max-min)/(bins-1)), the
+        facet node spacing (2 tan_max / bins) and the notebook constant (bins+1)^2
+        do not agree with each other. Use :meth:`regular` for new work.
         """
         tx, ty = np.tan(theta_x), np.tan(theta_y)
         ex = np.linspace(tx.min(), tx.max(), bins)
@@ -144,9 +151,9 @@ class DetectorGrid:
 
     @property
     def bin_area(self) -> float:
-        """Mean bin area in tan space (for para_bin)."""
-        dx = np.diff(self.node_tan_x).mean()
-        dy = np.diff(self.node_tan_y).mean()
+        """Bin area in tan space, from the actual bin edges (used for para_bin)."""
+        dx = np.diff(self.edges_x).mean()
+        dy = np.diff(self.edges_y).mean()
         return float(dx * dy)
 
 
@@ -227,9 +234,10 @@ def fact_reconstruction(
     """Facet-constrained, per-bin reconstruction.
 
     ``z_initial``: initial apex depth per bin (from :func:`facet_initial_depth`),
-    zeros if None. ``para`` overrides the per-bin constant; by default
-    1 / (eta icf^2 bin_area). The notebook used (bins+1)^2 / (4 eta icf^2 tan_max^2);
-    pass that to reproduce it exactly.
+    zeros if None. ``para`` overrides the per-bin constant; by default it is
+    1 / (eta icf^2 bin_area) from the real bin size (recommended). To reproduce
+    the original notebooks pass para=(bins+1)**2 / (4 eta icf^2 tan_max^2)
+    together with ``DetectorGrid.notebook``.
 
     Returns (positions DataFrame with x, y, z, R, dz_apex, ix, iy; final state dict
     with ``R_grid`` and ``z_grid``).

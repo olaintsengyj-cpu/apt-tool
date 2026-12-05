@@ -26,13 +26,16 @@ df = df[at.circular_roi(df, TAN_MAX)].reset_index(drop=True)
 
 bas = at.bas_reconstruction(df, r0=60, icf=ICF, eta=ETA, tan_max=TAN_MAX, alpha_deg=ALPHA)
 
-grid = at.DetectorGrid.notebook(df.theta_x.values, df.theta_y.values, BINS, TAN_MAX)
+# regular grid: bin index, facet position and bin area are consistent; para from real bin size
+grid = at.DetectorGrid.regular(TAN_MAX, BINS)
 facets = [at.Facet(theta0=0.04, tilt=0.17 * ICF, phi0=np.pi / 4),
           at.Facet(theta0=-0.38, tilt=0.5 * ICF, phi0=5 * np.pi / 4)]
 n_seq = at.facet_sequence(grid, facets, R0=105, icf=ICF, eta=ETA, tan_max=TAN_MAX, omega=OMEGA_FACET)
 z0 = at.facet_initial_depth(n_seq, R0=105, icf=ICF, eta=ETA, tan_max=TAN_MAX, omega=OMEGA_FACET)
-para_nb = (BINS + 1) ** 2 / (4 * ETA * ICF**2 * TAN_MAX**2)   # notebook constant
-fact, state = at.fact_reconstruction(df, grid, r0=105, icf=ICF, eta=ETA, alpha_deg=ALPHA, z_initial=z0, para=para_nb)
+fact, state = at.fact_reconstruction(df, grid, r0=105, icf=ICF, eta=ETA, alpha_deg=ALPHA, z_initial=z0)
+# to reproduce the original notebook exactly instead:
+#   grid = at.DetectorGrid.notebook(df.theta_x.values, df.theta_y.values, BINS, TAN_MAX)
+#   para = (BINS + 1) ** 2 / (4 * ETA * ICF**2 * TAN_MAX**2)  -> fact_reconstruction(..., para=para)
 
 for name, rec in (("bas", bas), ("fact", fact)):
     at.write_pos(out / f"{name}.pos", rec[["x", "y", "z"]].assign(mass=df["mass"].to_numpy()))
