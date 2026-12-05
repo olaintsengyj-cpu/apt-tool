@@ -1,0 +1,39 @@
+"""Bas and FaCt reconstructions of the R5100_00391 MoS2 run with the notebook parameters.
+
+Takes about 20 s and peaks around 1.1 GB for 5 M ions (measured). On the laptop, run through mem-gate:
+
+    python "%USERPROFILE%\\tools\\memgate\\mem_gate.py" run --est 2GB --tag fact-mos2 -- ^
+        python -I examples\\fact_mos2.py "D:\\path\\to\\data" out
+
+Writes out/bas.pos and out/fact.pos (evaporation order).
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+import apttool as at
+
+data = Path(sys.argv[1] if len(sys.argv) > 1 else "data")
+out = Path(sys.argv[2] if len(sys.argv) > 2 else "out"); out.mkdir(exist_ok=True)
+
+TAN_MAX, ETA, ICF, ALPHA, BINS = 0.35, 0.52, 1.65, 10, 165
+OMEGA_FACET = 0.1197 / 5
+
+df = at.load_apsuite_pair(data / "R5100_00391-icf130-250126.CSV", data / "R5100_00391-icf100-250126.CSV",
+                          data / "MoS2-391-250126.RRNG", nrows=5_000_000)
+df = df[at.circular_roi(df, TAN_MAX)].reset_index(drop=True)
+
+bas = at.bas_reconstruction(df, r0=60, icf=ICF, eta=ETA, tan_max=TAN_MAX, alpha_deg=ALPHA)
+
+grid = at.DetectorGrid.notebook(df.theta_x.values, df.theta_y.values, BINS, TAN_MAX)
+facets = [at.Facet(theta0=0.04, tilt=0.17 * ICF, phi0=np.pi / 4),
+          at.Facet(theta0=-0.38, tilt=0.5 * ICF, phi0=5 * np.pi / 4)]
+n_seq = at.facet_sequence(grid, facets, R0=105, icf=ICF, eta=ETA, tan_max=TAN_MAX, omega=OMEGA_FACET)
+z0 = at.facet_initial_depth(n_seq, R0=105, icf=ICF, eta=ETA, tan_max=TAN_MAX, omega=OMEGA_FACET)
+para_nb = (BINS + 1) ** 2 / (4 * ETA * ICF**2 * TAN_MAX**2)   # notebook constant
+fact, state = at.fact_reconstruction(df, grid, r0=105, icf=ICF, eta=ETA, alpha_deg=ALPHA, z_initial=z0, para=para_nb)
+
+for name, rec in (("bas", bas), ("fact", fact)):
+    at.write_pos(out / f"{name}.pos", rec[["x", "y", "z"]].assign(mass=df["mass"].to_numpy()))
+    print(name, "depth range", rec.z.min().round(1), rec.z.max().round(1), "nm")

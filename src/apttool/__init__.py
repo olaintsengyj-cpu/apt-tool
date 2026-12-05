@@ -5,3 +5,5 @@ from .detector import angles_from_detector, angles_from_apsuite_icf1, circular_r
 from .dataset import load_apsuite_pair, load_detector_data
 
 __version__ = "0.1.0"
+from .reconstruction import (bas_reconstruction, fact_reconstruction, DetectorGrid, Facet,
+                             facet_sequence, facet_initial_depth)
