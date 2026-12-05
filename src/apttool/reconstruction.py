@@ -175,17 +175,22 @@ class Facet:
 
 
 def facet_sequence(grid: DetectorGrid, facets: list[Facet], R0: float, icf: float,
-                   eta: float, tan_max: float, omega: float) -> np.ndarray:
+                   eta: float, tan_max: float, omega: float, legacy_icf3: bool = False) -> np.ndarray:
     """Number of ions evaporated in each bin before the facet is consumed.
 
     n_seq = b R0^3 [cos(th) - cos(th0) + (sin(th0) + sin(th) cos(phi - phi0)) * tilt],
-    b = pi eta icf^3 tan_max^2 / omega, th = arctan(icf * tan_r), summed over facets,
-    clipped at 0 and truncated to int (identical to the notebook).
+    b = pi eta icf^2 tan_max^2 / omega, th = arctan(icf * tan_r), summed over facets,
+    clipped at 0 and truncated to int.
+
+    With this b the initial depth from :func:`facet_initial_depth` is purely
+    geometric, z = R0 * [...], independent of omega. The original notebook
+    used icf^3 in b (a mistake, confirmed by the author); ``legacy_icf3=True``
+    reproduces it, which scales all facet depths by icf.
     """
     TX, TY = np.meshgrid(grid.node_tan_x, grid.node_tan_y, indexing="ij")
     th = np.arctan(np.hypot(TX, TY) * icf)
     ph = np.arctan2(TY, TX)
-    b = np.pi * eta * icf**3 * tan_max**2 / omega
+    b = np.pi * eta * icf ** (3 if legacy_icf3 else 2) * tan_max**2 / omega
     total = np.zeros(grid.shape, dtype=np.int64)
     for f in facets:
         n = b * R0**3 * (np.cos(th) - np.cos(f.theta0) + (np.sin(f.theta0) + np.sin(th) * np.cos(ph - f.phi0)) * f.tilt)

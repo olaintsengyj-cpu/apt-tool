@@ -55,3 +55,29 @@ def test_facet_initial_depth_shape_and_sign():
     assert np.all(z >= 0)
     # the facet is tilted towards phi = pi/4: that corner is consumed more
     assert z[11:, 11:].sum() > z[:10, :10].sum()
+
+
+def test_facet_depth_is_geometric_and_omega_free():
+    grid = DetectorGrid.regular(0.35, 31)
+    f = [Facet(0.04, 0.17 * 1.65, np.pi / 4)]
+    z = [facet_initial_depth(facet_sequence(grid, f, 105, 1.65, 0.52, 0.35, om), 105, 1.65, 0.52, 0.35, om)
+         for om in (0.0085, 0.02)]
+    np.testing.assert_allclose(z[0], z[1], atol=0.02)        # only int truncation differs
+    TX, TY = np.meshgrid(grid.node_tan_x, grid.node_tan_y, indexing="ij")
+    th = np.arctan(np.hypot(TX, TY) * 1.65); ph = np.arctan2(TY, TX)
+    geo = 105 * np.maximum(0, np.cos(th) - np.cos(0.04) + (np.sin(0.04) + np.sin(th) * np.cos(ph - np.pi / 4)) * 0.17 * 1.65)
+    np.testing.assert_allclose(z[0], geo, atol=0.01)
+    legacy = facet_initial_depth(facet_sequence(grid, f, 105, 1.65, 0.52, 0.35, 0.0085, legacy_icf3=True),
+                                 105, 1.65, 0.52, 0.35, 0.0085)
+    np.testing.assert_allclose(legacy, 1.65 * geo, atol=0.02)
+
+
+def test_volumes_from_atoms():
+    import apttool as at
+    r = pd.DataFrame({"lower": [1.0, 5.0, 9.0], "upper": [2.0, 6.0, 10.0], "volume": [0.1, 0.2, 0.3],
+                      "ion": ["MoS2", "AlO", "Ga"], "composition": [{"Mo": 1, "S": 2}, {"Al": 1, "O": 1}, {"Ga": 1}],
+                      "n_atoms": [3, 2, 1], "color": ["", "", ""]})
+    out = at.volumes_from_atoms(r, at.ATOM_VOLUMES_MOS2_SAPPHIRE)
+    np.testing.assert_allclose(out["volume"], [3 * 0.0175, 2 * 0.0085, 0.3])
+    with pytest.raises(KeyError):
+        at.volumes_from_atoms(r, at.ATOM_VOLUMES_MOS2_SAPPHIRE, keep_missing=False)
