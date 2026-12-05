@@ -115,6 +115,19 @@ def _growth(ds0, total, n):
     return 0.5 * (lo + hi)
 
 
+def truncate_profile(r: np.ndarray, z: np.ndarray, depth: float) -> tuple[np.ndarray, np.ndarray]:
+    """Cut the profile flat at z = -depth: a planar facet replaces the cap above it."""
+    if depth <= 0:
+        return r, z
+    keep = z < -depth
+    i = int(np.argmax(keep))                          # first node below the facet plane
+    t = (z[i - 1] + depth) / (z[i - 1] - z[i])
+    r_rim = r[i - 1] + t * (r[i] - r[i - 1])
+    n_f = max(int(r_rim / max(np.hypot(np.diff(r[:i]), np.diff(z[:i])).mean(), 1e-6)), 4)
+    rf = np.linspace(0, r_rim, n_f + 1)
+    return np.concatenate([rf, r[i:]]), np.concatenate([np.full(n_f + 1, -depth), z[i:]])
+
+
 def remesh(r: np.ndarray, z: np.ndarray, n_active: int, active_length: float) -> tuple[np.ndarray, np.ndarray]:
     """Re-distribute nodes: uniform spacing over the first ``active_length`` of arc
     from the apex, keep the original shank nodes beyond it."""
@@ -143,6 +156,8 @@ class EvolutionConfig:
     dielectric: bool = False        # use the materials' permittivities (else whole tip = conductor)
     post_depth_factor: float = 20.0 # dielectric mode: conducting post below z = -post_depth_factor * radius
     n_disk: int = 30                # panels on each internal interface disk
+    facet_depth: float = 0.0        # > 0: start from the hemisphere cut flat at z = -facet_depth
+                                    # (a planar facet on the apex, e.g. after a cap layer left)
 
 
 @dataclass
@@ -307,7 +322,8 @@ def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str 
         start = len(done)
     else:
         r, z = tip_profile(cfg.radius, cfg.shank_angle_deg, cfg.length_factor * cfg.radius,
-                           n=cfg.n_active * 2)
+                           n=cfg.n_active * 4)
+        r, z = truncate_profile(r, z, cfg.facet_depth)
         r, z = remesh(r, z, cfg.n_active, active_length)
         start = 0
 

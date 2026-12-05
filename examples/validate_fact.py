@@ -26,14 +26,16 @@ from apttool.sim import EvolutionConfig, LayeredSpecimen, Material, run_evolutio
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "validate_out"); OUT.mkdir(exist_ok=True)
 MODEL = sys.argv[2] if len(sys.argv) > 2 else "conductor"
-INTERFACE = -8.0
+THICKNESS = float(sys.argv[3]) if len(sys.argv) > 3 else 8.0     # MoS2 layer thickness (nm)
+INTERFACE = -THICKNESS
 R0, ALPHA, TAN_MAX, BINS = 30.0, 10.0, 0.35, 41
 EPS = {"conductor": (None, None),
        "dielectric": ((15.2, 6.2), (9.3, 11.5))}[MODEL]
 # (A conducting MoS2 layer on insulating sapphire would be a floating conductor,
 #  not at the tip voltage; that case needs a floating-potential condition.)
 spec = LayeredSpecimen([Material("MoS2", 20.0, 0.0175, EPS[0]), Material("Al2O3", 30.0, 0.0085, EPS[1])], [INTERFACE])
-cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=120, n_steps=600, dielectric=MODEL != "conductor")
+cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=200 if THICKNESS < 4 else 120,
+                      n_steps=int((THICKNESS + 22) / 0.05), dielectric=MODEL != "conductor")
 run_evolution(spec, cfg, OUT / "sim", n_traj=12, traj_every=10, progress=False)
 
 first = np.load(sorted((OUT / "sim").glob("step_*.npz"))[0])
@@ -74,7 +76,7 @@ def interface_profile(r_axis, depth, is_top, r_edges):
 is_top = (df["ion"] == "MoS2").to_numpy().astype(float)
 r_edges = np.linspace(0, 20, 9)
 r_mid = 0.5 * (r_edges[1:] + r_edges[:-1])
-report = {"model": MODEL, "ICF_used": round(ICF, 3), "n_ions": int(len(df)),
+report = {"model": MODEL, "thickness": THICKNESS, "ICF_used": round(ICF, 3), "n_ions": int(len(df)),
           "true_interface_depth": [round(-INTERFACE, 2)] * len(r_mid), "r_mid": r_mid.round(1).tolist()}
 print(f"{len(df):,} ions in ROI, ICF = {ICF:.2f}")
 print("\n            median |depth err|  median |r err|   interface depth vs r (nm), truth = 8.0")
@@ -88,6 +90,13 @@ for name, rec in recs.items():
                     "median_abs_r_err": round(float(np.median(dr)), 2),
                     "interface_depth": np.round(prof, 2).tolist()}
     print(f"{name:5s}  {np.median(dz):8.2f} nm        {np.median(dr):6.2f} nm     {np.round(prof, 1)}")
+near_true = truth_r < 5
+for name, rec in recs.items():
+    near = np.hypot(rec["x"], rec["y"]).to_numpy() < 5
+    sel = near & (is_top > 0)
+    report[name]["mos2_thickness_axis"] = round(float(np.quantile(rec["z"].to_numpy()[sel], 0.95) -
+                                                     np.quantile(rec["z"].to_numpy()[sel], 0.05)) / 0.9, 2) if sel.sum() > 20 else None
+report["truth_mos2_thickness_axis"] = THICKNESS
 (OUT / "report.json").write_text(json.dumps(report, indent=1))
 
 try:
@@ -103,7 +112,7 @@ try:
         ax.scatter(x[s], -d[s], s=0.3, c=colors[s], rasterized=True)
         ax.axhline(INTERFACE, color="k", ls="--", lw=0.8)
         ax.set_title(name); ax.set_xlabel("x (nm)"); ax.set_aspect(1)
-        ax.set_xlim(-25, 25); ax.set_ylim(-35, 2)
+        ax.set_xlim(-25, 25); ax.set_ylim(-(THICKNESS + 25), 2)
     axs[0].set_ylabel("z (nm)")
     fig.suptitle("red: MoS$_2$, blue: Al$_2$O$_3$, dashed: true interface (slice |y| < 2 nm)", fontsize=9)
     fig.savefig(OUT / "cross_sections.png", dpi=200, bbox_inches="tight")
