@@ -61,3 +61,32 @@ def test_settings_change_refused(tmp_path):
     run_evolution(spec, EvolutionConfig(radius=20, n_active=40, n_steps=1), tmp_path, trajectories=False, progress=False)
     with pytest.raises(ValueError):
         run_evolution(spec, EvolutionConfig(radius=25, n_active=40, n_steps=1), tmp_path, trajectories=False, progress=False)
+
+
+def _sphere_panels(R, n):
+    from apttool.sim.bem_axisym import Panels
+    t = np.linspace(0, np.pi, n + 1)
+    r, z = R * np.sin(t), R * np.cos(t)
+    r[0] = r[-1] = 0.0
+    return Panels.from_profile(r, z)
+
+
+@pytest.mark.parametrize("eps", [1.0, 4.0, 9.0])
+def test_coated_conducting_sphere(eps):
+    from apttool.sim.bem_mixed import Boundary, solve_mixed
+    a, b = 10.0, 15.0
+    sol = solve_mixed([Boundary(_sphere_panels(a, 200), "conductor"),
+                       Boundary(_sphere_panels(b, 300), "interface", eps_in=(eps, eps), outer=True)], 1.0)
+    q = 1.0 / ((1 / eps) * (1 / a - 1 / b) + 1 / b)          # analytic charge (units of 4 pi eps0)
+    np.testing.assert_allclose(sol.surface_field, q / b**2, rtol=2e-3)
+    np.testing.assert_allclose(sol.potential(0.0, 40.0), q / 40, rtol=1e-3)
+
+
+def test_dielectric_evolution_runs(tmp_path):
+    spec = LayeredSpecimen([Material("MoS2", 20.0, 0.0175, (15.2, 6.2)), Material("Al2O3", 30.0, 0.0085, (9.3, 11.5))], [-2.0])
+    cfg = EvolutionConfig(radius=20, n_active=60, n_steps=4, dielectric=True)
+    run_evolution(spec, cfg, tmp_path, n_traj=4, traj_every=2, progress=False)
+    d = np.load(tmp_path / "step_00002.npz")   # traj_every=2 -> steps 0 and 2 have maps
+    assert np.isfinite(d["voltage"]) and d["voltage"] > 0
+    m = d["map_theta_launch"][1:] / d["map_theta_det"][1:]
+    assert np.all(m > 1.0)

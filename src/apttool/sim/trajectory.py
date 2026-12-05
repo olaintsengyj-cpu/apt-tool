@@ -18,23 +18,23 @@ from .bem_axisym import FieldSolution
 
 def trace(sol: FieldSolution, r0: float, z0: float, far: float, offset: float) -> tuple[float, float]:
     """Trace one ion from surface point (r0, z0). Returns (theta_launch, theta_det)."""
-    p = sol.panels
+    p = getattr(sol, "outer_panels", sol.panels)
     # start a small distance along the local normal
     rm, zm = p.mid
     i = int(np.argmin(np.hypot(rm - r0, zm - z0)))
     nr, nz = p.normal
     x0 = np.array([r0 + offset * nr[i], z0 + offset * nz[i], 0.0, 0.0])
-    zc = sol.panels.z0[0] - far * 0  # apex height reference
+    zc = p.z0[0]                     # apex height reference
 
     def rhs(t, y):
         Er, Ez = sol.field(np.array([max(y[0], 0.0)]), np.array([y[1]]))
-        return [y[2], y[3], Er[0] * sol.voltage, Ez[0] * sol.voltage]
+        return [y[2], y[3], Er[0], Ez[0]]
 
     def escaped(t, y):
         return np.hypot(y[0], y[1] - zc) - far
     escaped.terminal = True; escaped.direction = 1
 
-    tmax = 50 * np.sqrt(far / max(abs(sol.sigma).max(), 1e-12))
+    tmax = 50 * np.sqrt(far / max(abs(sol.sigma).max(), 1e-12))   # field per volt
     res = solve_ivp(rhs, (0, tmax), x0, events=escaped, rtol=1e-6, atol=1e-9, max_step=np.inf)
     vr, vz = res.y[2, -1], res.y[3, -1]
     theta_det = np.arctan2(vr, vz)
@@ -61,7 +61,7 @@ def detector_mapping(sol: FieldSolution, ratio: np.ndarray, n_traj: int = 25,
     Returns arrays s (arc length from apex of each launch point), theta_launch
     (polar angle about the cap centre), theta_det (final flight angle).
     """
-    p = sol.panels
+    p = getattr(sol, "outer_panels", sol.panels)
     rm, zm = p.mid
     s_mid = np.concatenate([[0], np.cumsum(p.length)])[:-1] + 0.5 * p.length
     # cover every panel that evaporates (F/F_evap > min_ratio), not only the region

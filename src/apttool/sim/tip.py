@@ -35,6 +35,15 @@ class Material:
     name: str
     evaporation_field: float     # V/nm
     atomic_volume: float         # nm^3 per ion
+    permittivity: object = None  # None = conductor; float = isotropic; (eps_r, eps_z) = uniaxial
+                                 # about the tip axis (MoS2 on its substrate: (eps_par, eps_perp))
+
+    def eps(self) -> tuple | None:
+        if self.permittivity is None:
+            return None
+        if np.isscalar(self.permittivity):
+            return (float(self.permittivity), float(self.permittivity))
+        return tuple(float(v) for v in self.permittivity)
 
 
 @dataclass
@@ -131,6 +140,9 @@ class EvolutionConfig:
     step_nm: float = 0.05           # max recession per step (larger steps go unstable)
     n_steps: int = 200
     smooth: int = 3                 # passes of 3-point smoothing on the normal speed
+    dielectric: bool = False        # use the materials' permittivities (else whole tip = conductor)
+    post_depth_factor: float = 20.0 # dielectric mode: conducting post below z = -post_depth_factor * radius
+    n_disk: int = 30                # panels on each internal interface disk
 
 
 @dataclass
@@ -144,12 +156,95 @@ class StepResult:
     phase: np.ndarray               # phase index per panel
 
 
-def evolve_step(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig, active_length: float):
+def _insert_nodes(r, z, levels):
+    """Insert profile nodes where the surface crosses each z level; return new
+    arrays and, per level, the largest crossing radius (or None)."""
+    r = list(r); z = list(z)
+    radii = []
+    for zb in levels:
+        best = None
+        i = 0
+        while i < len(z) - 1:
+            z0, z1 = z[i], z[i + 1]
+            if (z0 - zb) * (z1 - zb) < 0:
+                t = (z0 - zb) / (z0 - z1)
+                rc = r[i] + t * (r[i + 1] - r[i])
+                L = np.hypot(r[i + 1] - r[i], z1 - z0)
+                if t * L < 1e-3 * L:
+                    z[i] = zb; rc = r[i]
+                elif (1 - t) * L < 1e-3 * L:
+                    z[i + 1] = zb; rc = r[i + 1]
+                else:
+                    r.insert(i + 1, rc); z.insert(i + 1, zb); i += 1
+                best = rc if best is None else max(best, rc)
+            elif z0 == zb:
+                best = r[i] if best is None else max(best, r[i])
+            i += 1
+        radii.append(best)
+    return np.array(r), np.array(z), radii
+
+
+def _disk(rmax, zb, n):
+    """Disk panels at height zb from the axis to rmax, refined towards the rim."""
+    u = np.sin(np.linspace(0, np.pi / 2, n + 1))
+    rr = rmax * u
+    return Panels.from_profile(rr, np.full_like(rr, zb))
+
+
+def _solve_dielectric(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig):
+    """Build the mixed BEM problem for the current profile; returns (r, z, solution)."""
+    from .bem_mixed import Boundary, solve_mixed
+    z_post = -cfg.post_depth_factor * cfg.radius
+    levels = [b for b in specimen.boundaries if b < z[0]] + [z_post]
+    r, z, radii = _insert_nodes(r, z, levels)
     p = Panels.from_profile(r, z)
-    sol = solve(r, z, 1.0)
+    _, zm = p.mid
+    ph = specimen.phase_index(zm)
+    below_post = zm < z_post
+    bnds = []
+    # outer surface: consecutive runs of panels with the same condition
+    key = np.where(below_post, -1, ph)
+    start = 0
+    for i in range(1, p.n + 1):
+        if i == p.n or key[i] != key[start]:
+            sub = Panels(p.r0[start:i], p.z0[start:i], p.r1[start:i], p.z1[start:i])
+            eps = None if key[start] < 0 else specimen.materials[key[start]].eps()
+            if eps is None:
+                bnds.append(Boundary(sub, "conductor", outer=True))
+            else:
+                bnds.append(Boundary(sub, "interface", eps_in=eps, eps_out=(1.0, 1.0), outer=True))
+            start = i
+    # internal disks (normal +z points from the lower phase into the upper one)
+    for zb, rb in zip(levels, radii):
+        if rb is None or rb <= 0:
+            continue
+        disk = _disk(rb, zb, cfg.n_disk)
+        if zb == z_post:
+            bnds.append(Boundary(disk, "conductor"))
+            continue
+        k = int(np.searchsorted(-np.asarray(specimen.boundaries), -zb))   # index of the upper phase
+        upper, lower = specimen.materials[k].eps(), specimen.materials[k + 1].eps()
+        if upper is None or lower is None:
+            bnds.append(Boundary(disk, "conductor"))
+        else:
+            bnds.append(Boundary(disk, "interface", eps_in=lower, eps_out=upper))
+    sol = solve_mixed(bnds, 1.0)
+    sol.outer_panels = p
+    return r, z, sol
+
+
+def evolve_step(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig, active_length: float):
+    if cfg.dielectric:
+        r, z, sol = _solve_dielectric(r, z, specimen, cfg)
+        p = sol.outer_panels
+        field1 = sol.surface_field
+    else:
+        p = Panels.from_profile(r, z)
+        sol = solve(r, z, 1.0)
+        field1 = sol.sigma
     rm, zm = p.mid
     F_e = specimen.evaporation_field(zm)
-    ratio1 = sol.sigma / F_e                  # per volt
+    ratio1 = field1 / F_e                     # per volt
     # only the cap region may evaporate: the open end of the truncated shank has
     # an artificial edge field
     s_mid = np.concatenate([[0], np.cumsum(p.length)])[:-1] + 0.5 * p.length
@@ -173,7 +268,8 @@ def evolve_step(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig, active_le
     r_new = np.maximum(r - node_dn * node_nr, 0.0)
     z_new = z - node_dn * node_nz
     r_new, z_new = remesh(r_new, z_new, cfg.n_active, active_length)
-    res = StepResult(r, z, V, sol.sigma * V, ratio, vol, specimen.phase_index(zm))
+    res = StepResult(r, z, V, field1 * V, ratio, vol, specimen.phase_index(zm))
+    sol.voltage = V                           # trajectories at the real voltage (shape only)
     return r_new, z_new, res, sol
 
 
@@ -192,7 +288,8 @@ def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str 
     from .trajectory import detector_mapping
 
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    meta = {"config": asdict(cfg), "far_factor": far_factor, "specimen": [asdict(m) for m in specimen.materials],
+    meta = {"config": asdict(cfg), "far_factor": far_factor,
+            "specimen": [{**asdict(m), "permittivity": m.eps()} for m in specimen.materials],
             "boundaries": specimen.boundaries}
     meta_path = out / "meta.json"
     if meta_path.exists():

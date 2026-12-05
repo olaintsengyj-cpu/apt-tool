@@ -5,11 +5,15 @@
 3. Bas and FaCt reconstructions with the simulation's initial radius and ICF
 4. errors against the truth + figures in OUT
 
-Evaporation fields are placeholders (MoS2 20, Al2O3 30 V/nm). About 1 minute,
-< 1 GB. On the laptop:
+Evaporation fields are placeholders (MoS2 20, Al2O3 30 V/nm). Second argument
+picks the electrostatic model:
+  conductor        whole tip is a conductor (default)
+  dielectric       MoS2 (eps_par 15.2, eps_perp 6.2) and c-plane sapphire
+                   (eps 9.3 in plane, 11.5 along c) as dielectrics, conducting post
+About 1-2 minutes, < 1 GB. On the laptop:
 
     python "%USERPROFILE%\\tools\\memgate\\mem_gate.py" run --est 1GB --tag validate-fact --resumable -- ^
-        python -I examples\\validate_fact.py validate_out
+        python -I examples\\validate_fact.py validate_out dielectric
 """
 import json
 import sys
@@ -21,10 +25,15 @@ import apttool as at
 from apttool.sim import EvolutionConfig, LayeredSpecimen, Material, run_evolution, synthesize
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "validate_out"); OUT.mkdir(exist_ok=True)
+MODEL = sys.argv[2] if len(sys.argv) > 2 else "conductor"
 INTERFACE = -8.0
 R0, ALPHA, TAN_MAX, BINS = 30.0, 10.0, 0.35, 41
-spec = LayeredSpecimen([Material("MoS2", 20.0, 0.0175), Material("Al2O3", 30.0, 0.0085)], [INTERFACE])
-cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=120, n_steps=600)
+EPS = {"conductor": (None, None),
+       "dielectric": ((15.2, 6.2), (9.3, 11.5))}[MODEL]
+# (A conducting MoS2 layer on insulating sapphire would be a floating conductor,
+#  not at the tip voltage; that case needs a floating-potential condition.)
+spec = LayeredSpecimen([Material("MoS2", 20.0, 0.0175, EPS[0]), Material("Al2O3", 30.0, 0.0085, EPS[1])], [INTERFACE])
+cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=120, n_steps=600, dielectric=MODEL != "conductor")
 run_evolution(spec, cfg, OUT / "sim", n_traj=12, traj_every=10, progress=False)
 
 first = np.load(sorted((OUT / "sim").glob("step_*.npz"))[0])
@@ -65,7 +74,7 @@ def interface_profile(r_axis, depth, is_top, r_edges):
 is_top = (df["ion"] == "MoS2").to_numpy().astype(float)
 r_edges = np.linspace(0, 20, 9)
 r_mid = 0.5 * (r_edges[1:] + r_edges[:-1])
-report = {"ICF_used": round(ICF, 3), "n_ions": int(len(df)),
+report = {"model": MODEL, "ICF_used": round(ICF, 3), "n_ions": int(len(df)),
           "true_interface_depth": [round(-INTERFACE, 2)] * len(r_mid), "r_mid": r_mid.round(1).tolist()}
 print(f"{len(df):,} ions in ROI, ICF = {ICF:.2f}")
 print("\n            median |depth err|  median |r err|   interface depth vs r (nm), truth = 8.0")
