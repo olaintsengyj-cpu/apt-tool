@@ -1,0 +1,10 @@
+conductor 8 18
+conductor 8 24
+conductor 8 27
+dielectric 8 18
+dielectric 8 24
+dielectric 8 27
+dielectric 8 30
+conductor 4 18
+conductor 4 24
+conductor 4 30
