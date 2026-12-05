@@ -77,3 +77,32 @@ def composition(df: pd.DataFrame, ranges: pd.DataFrame, decompose: bool = True) 
             atoms[el] = atoms.get(el, 0) + k * n
     s = pd.Series(atoms, dtype=float)
     return (100 * s / s.sum()).sort_values(ascending=False)
+
+
+# Atomic volumes per atom (nm^3) agreed for the MoS2 / sapphire / Au work
+# (2026-12-05): sapphire Al and O 0.0085, MoS2 Mo and S 0.0175, Au 0.0170.
+ATOM_VOLUMES_MOS2_SAPPHIRE = {"Al": 0.0085, "O": 0.0085, "Mo": 0.0175, "S": 0.0175, "Au": 0.0170}
+
+
+def volumes_from_atoms(ranges: pd.DataFrame, atom_volume: dict[str, float],
+                       keep_missing: bool = True) -> pd.DataFrame:
+    """Set each range's ion volume to the sum of its atoms' volumes.
+
+    A molecular ion gets sum(n_el * atom_volume[el]); e.g. MoS2 -> 0.0175 * 3.
+    Ranges with an element missing from ``atom_volume`` keep the volume from
+    the range file (``keep_missing=True``) or raise ``KeyError``.
+    Returns a copy; the original range-file value is kept in ``volume_file``.
+    """
+    out = ranges.copy()
+    out["volume_file"] = out["volume"]
+    vols = []
+    for comp, old in zip(out["composition"], out["volume"]):
+        missing = [el for el in comp if el not in atom_volume]
+        if missing:
+            if not keep_missing:
+                raise KeyError(f"no atomic volume for {missing}")
+            vols.append(old)
+        else:
+            vols.append(sum(n * atom_volume[el] for el, n in comp.items()))
+    out["volume"] = vols
+    return out
