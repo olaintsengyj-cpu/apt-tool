@@ -51,14 +51,29 @@ for name in ("MoS2", "Al2O3"):
 
 try:
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(5, 5))
-    for f in sorted(OUT.glob("step_*.npz"))[::25]:
-        d = np.load(f)
-        ax.plot(d["r"], d["z"], lw=0.8, color=plt.cm.viridis(int(f.stem[5:]) / CFG.n_steps))
-    ax.axhline(INTERFACE_Z, color="k", ls="--", lw=0.8)
-    ax.set_xlim(0, 60); ax.set_ylim(-40, 5); ax.set_aspect(1)
+    from apttool.sim import evaporation_sequence_map
+
+    r = np.linspace(0, 40, 401)
+    z = np.linspace(-25, 1, 261)
+    seq = evaporation_sequence_map(OUT, r, z) / 1e6          # million ions
+    # mirror to show the whole tip cross-section
+    rr = np.concatenate([-r[:0:-1], r]); ss = np.concatenate([seq[:, :0:-1], seq], axis=1)
+    fig, ax = plt.subplots(figsize=(6.5, 4.5))
+    # levels at quantiles of seq over the evaporated area: roughly equal depth spacing,
+    # so the low-ion-count MoS2 layer is resolved as well as the Al2O3
+    levels = np.unique(np.round(np.nanquantile(seq, np.linspace(0, 1, 25)), 3))
+    cf = ax.contourf(rr, z, ss, levels=levels, cmap="viridis")
+    cs = ax.contour(rr, z, ss, levels=levels[1:-1:2], colors="white", linewidths=0.6)
+    ax.clabel(cs, fmt="%.2f", fontsize=6)
+    ax.axhline(INTERFACE_Z, color="red", ls="--", lw=1, label="MoS$_2$ / Al$_2$O$_3$ interface")
+    d0 = np.load(sorted(OUT.glob("step_*.npz"))[0])
+    ax.plot(d0["r"], d0["z"], "k", lw=1); ax.plot(-d0["r"], d0["z"], "k", lw=1, label="initial surface")
+    ax.set_xlim(-40, 40); ax.set_ylim(-25, 2); ax.set_aspect(1)
+    ax.set_title("evaporation sequence (seq, million ions)", fontsize=10)
     ax.set_xlabel("r (nm)"); ax.set_ylabel("z (nm)")
-    fig.savefig(OUT / "profiles.png", dpi=200, bbox_inches="tight")
-    print(f"\nprofiles plot: {OUT / 'profiles.png'}")
+    fig.colorbar(cf, ax=ax, label="seq (million ions)", shrink=0.6, format="%.2f")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.32), ncol=2, fontsize=7, frameon=False)
+    fig.savefig(OUT / "evaporation_sequence.png", dpi=200, bbox_inches="tight")
+    print(f"\nsequence map: {OUT / 'evaporation_sequence.png'}")
 except ImportError:
     pass

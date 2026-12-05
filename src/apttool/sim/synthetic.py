@@ -67,3 +67,32 @@ def synthesize(run_dir: str | Path, fraction: float = 0.05, seed: int = 0) -> pd
     df["n_atoms"] = np.int16(1)
     df["seq"] = np.arange(1, len(df) + 1, dtype=np.int64)
     return df
+
+
+def evaporation_sequence_map(run_dir: str | Path, r: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """Cumulative number of evaporated ions (seq) at which each (r, z) point left the tip.
+
+    ``r``, ``z`` are 1-D grid axes; returns an array of shape (len(z), len(r)),
+    NaN where the material was never evaporated during the run. A point counts
+    as evaporated in step k once it lies above that step's new surface.
+    Counts every ion from the whole surface (not only the detector ROI).
+    """
+    run = Path(run_dir)
+    meta = json.loads((run / "meta.json").read_text())
+    omegas = np.array([m["atomic_volume"] for m in meta["specimen"]])
+    R, Z = np.meshgrid(np.asarray(r, float), np.asarray(z, float))
+    seq = np.full(R.shape, np.nan)
+    total = 0.0
+    for f in sorted(run.glob("step_*.npz")):
+        d = np.load(f)
+        total += float(np.sum(d["volume"] / omegas[d["phase"]]))
+        rn, zn = d["r_next"], d["z_next"]
+        # surface height as a function of r (profile r is monotonic on the cap/shank)
+        zs = np.interp(R, rn, zn, right=-np.inf)
+        newly = np.isnan(seq) & (Z > zs)
+        seq[newly] = total
+    # points above the initial surface were never material
+    d0 = np.load(sorted(run.glob("step_*.npz"))[0])
+    above0 = Z > np.interp(R, d0["r"], d0["z"], right=-np.inf)
+    seq[above0] = np.nan
+    return seq
