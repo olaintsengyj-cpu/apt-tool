@@ -309,7 +309,13 @@ def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str 
     meta_path = out / "meta.json"
     if meta_path.exists():
         old = json.loads(meta_path.read_text())
-        if old != json.loads(json.dumps(meta)):
+        new = json.loads(json.dumps(meta))
+        # config fields added later count as matching when they hold their default
+        defaults = asdict(EvolutionConfig())
+        for k, v in new["config"].items():
+            if k not in old.get("config", {}) and v == defaults.get(k):
+                old["config"][k] = v
+        if old != new:
             raise ValueError(f"{out} holds a run with different settings; use another folder")
     else:
         meta_path.write_text(json.dumps(meta, indent=1))

@@ -42,7 +42,10 @@ d_late = np.load(steps[-1 - (len(steps) - 1) % 10])
 ICF = float(np.median(d_late["map_theta_launch"][1:4] / d_late["map_theta_det"][1:4]))   # bulk value
 
 df = synthesize(OUT / "sim", fraction=0.1, seed=1)
-df = df[at.circular_roi(df, TAN_MAX)].reset_index(drop=True)
+df_all = df
+in_fov = at.circular_roi(df_all, TAN_MAX)
+out_fov = df_all[~in_fov]          # evaporated but missed the detector ROI (shown grey)
+df = df_all[in_fov].reset_index(drop=True)
 truth_depth = -df["z_true"].to_numpy()
 is_top = (df["ion"] == "MoS2").to_numpy().astype(float)
 
@@ -89,13 +92,15 @@ try:
     for name, rec in recs.items():
         off = report[name]["depth_offset_added"]
         panels.append((name + (" (shifted)" if off else ""), rec["x"].to_numpy(), rec["z"].to_numpy() + off, np.abs(rec["y"].to_numpy()) < 2))
-    fig, axs = plt.subplots(1, 4, figsize=(14, 3.8), sharey=True)
+    fig, axs = plt.subplots(1, 4, figsize=(17, 2.0 + 17 / 4 * (FACET_DEPTH + THICKNESS + 16) / 80), sharey=True)
+    g = np.abs(out_fov["y_true"].to_numpy()) < 2
+    axs[0].scatter(out_fov["x_true"].to_numpy()[g], out_fov["z_true"].to_numpy()[g], s=0.3, c="#cccccc", rasterized=True)
     for ax, (name, x, dd, s) in zip(axs, panels):
         ax.scatter(x[s], -dd[s], s=0.3, c=colors[s], rasterized=True)
         ax.axhline(TOP, color="k", ls="--", lw=0.7); ax.axhline(BOTTOM, color="k", ls="--", lw=0.7)
-        ax.set_title(name); ax.set_xlabel("x (nm)"); ax.set_aspect(1); ax.set_xlim(-25, 25); ax.set_ylim(-(FACET_DEPTH + THICKNESS + 15), 1)
+        ax.set_title(name); ax.set_xlabel("x (nm)"); ax.set_aspect(1); ax.set_xlim(-40, 40); ax.set_ylim(-(FACET_DEPTH + THICKNESS + 15), 1)
     axs[0].set_ylabel("z (nm)")
-    fig.suptitle("hemisphere + planar facet, equal evaporation fields; red MoS$_2$, blue Al$_2$O$_3$, dashed: true layer", fontsize=9)
+    fig.suptitle("hemisphere + planar facet, equal evaporation fields; red MoS$_2$, blue Al$_2$O$_3$, dashed: true layer, grey: outside FOV", fontsize=9)
     fig.savefig(OUT / "cross_sections.png", dpi=200, bbox_inches="tight")
     print(f"figure: {OUT / 'cross_sections.png'}")
 except ImportError:
