@@ -6,7 +6,7 @@ Planned scope:
 
 1. **File I/O and ranging** (done in 0.1): `.pos`, `.epos`, `.apt` (AP Suite), `.rrng`, `.rng`, AP Suite CSV exports; vectorised ranging and composition.
 2. **Reconstruction** (0.2): Bas protocol with shank-angle radius evolution, and FaCt (facet-constrained initial surface + per detector-bin reconstruction). See `examples/fact_mos2.py`.
-3. **Electrostatic field-evaporation simulation**: tip geometry with multiple phases (e.g. MoS2 / Al2O3), field solution, ion trajectories, local magnification; 2D axisymmetric first, then 3D; TAPSim-style atomistic evaporation later.
+3. **Electrostatic field-evaporation simulation** (0.3, 2D axisymmetric): conducting tip, axisymmetric BEM field solver, layered phases with their own evaporation fields, shape evolution, ion trajectories and surface-to-detector mapping, synthetic APT data with ground truth (`apttool.sim`, `examples/sim_mos2_al2o3.py`). Next: dielectric phases, 3D, TAPSim-style atomistic evaporation.
 4. **Simulation-informed correction and post-analysis** (clusters, proxigrams via existing open-source tools).
 
 ## Install

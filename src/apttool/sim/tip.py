@@ -1,0 +1,227 @@
+"""Tip geometry, materials and field-evaporation shape evolution (2D axisymmetric).
+
+Model (continuum, front tracking)
+---------------------------------
+* The tip is a conductor; its surface field per volt comes from
+  :mod:`apttool.sim.bem_axisym`.
+* Every surface panel belongs to the phase found at its midpoint
+  (layers stacked along the tip axis, e.g. MoS2 on Al2O3).
+* The voltage is scaled so that the highest F / F_evap on the surface is 1.
+  The local recession speed is ``exp(beta * (F/F_evap - 1))``: only regions
+  close to their evaporation field move, as in an exponential (Arrhenius-like)
+  evaporation rate. ``beta`` sets how sharp that is.
+* Each step moves the surface inward along its normal so that the fastest
+  point recedes ``step_nm``, then the profile is re-meshed.
+
+The evaporated volume of every panel in every step is recorded; together
+with ion trajectories (:mod:`apttool.sim.trajectory`) this gives synthetic
+APT data with a known ground truth.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .bem_axisym import Panels, solve
+
+
+@dataclass
+class Material:
+    name: str
+    evaporation_field: float     # V/nm
+    atomic_volume: float         # nm^3 per ion
+
+
+@dataclass
+class LayeredSpecimen:
+    """Phases stacked along z. ``boundaries`` are z values (descending) where
+    the phase changes; ``materials`` has one more entry than ``boundaries``.
+
+    Example: MoS2 down to z = -5 nm, Al2O3 below:
+        LayeredSpecimen([mos2, al2o3], boundaries=[-5.0])
+    """
+    materials: list[Material]
+    boundaries: list[float] = field(default_factory=list)
+
+    def __post_init__(self):
+        if len(self.materials) != len(self.boundaries) + 1:
+            raise ValueError("need len(materials) == len(boundaries) + 1")
+
+    def phase_index(self, z: np.ndarray) -> np.ndarray:
+        # boundaries descending -> count how many boundaries lie above z
+        b = np.asarray(self.boundaries, float)
+        return np.sum(np.asarray(z)[..., None] < b, axis=-1)
+
+    def evaporation_field(self, z):
+        F = np.array([m.evaporation_field for m in self.materials])
+        return F[self.phase_index(z)]
+
+    def atomic_volume(self, z):
+        v = np.array([m.atomic_volume for m in self.materials])
+        return v[self.phase_index(z)]
+
+
+# ----------------------------------------------------------------------------
+# geometry
+# ----------------------------------------------------------------------------
+
+def tip_profile(radius: float, shank_angle_deg: float, length: float, n: int = 200,
+                apex_fraction: float = 0.6) -> tuple[np.ndarray, np.ndarray]:
+    """Spherical cap on a cone. Apex at (0, 0), axis pointing +z (to the detector).
+
+    ``apex_fraction`` of the nodes go on the cap. Returns profile nodes (r, z).
+    """
+    a = np.deg2rad(shank_angle_deg)
+    th_end = np.pi / 2 - a
+    n_cap = max(int(n * apex_fraction), 8)
+    th = np.linspace(0, th_end, n_cap + 1)
+    rc, zc = radius * np.sin(th), radius * (np.cos(th) - 1)
+    # cone: from end of cap down to z = -length, node spacing grows geometrically
+    s_tot = (length + zc[-1]) / np.cos(a) if a < np.pi / 2 else length
+    n_sh = n - n_cap
+    ds0 = radius * th_end / n_cap
+    g = _growth(ds0, s_tot, n_sh)
+    s = np.concatenate([[0], np.cumsum(ds0 * g ** np.arange(n_sh))])
+    s *= s_tot / s[-1]
+    rs = rc[-1] + s[1:] * np.sin(a)
+    zs = zc[-1] - s[1:] * np.cos(a)
+    return np.concatenate([rc, rs]), np.concatenate([zc, zs])
+
+
+def _growth(ds0, total, n):
+    if ds0 * n >= total:
+        return 1.0
+    lo, hi = 1.0, 2.0
+    for _ in range(80):
+        g = 0.5 * (lo + hi)
+        if ds0 * (g**n - 1) / (g - 1) > total:
+            hi = g
+        else:
+            lo = g
+    return 0.5 * (lo + hi)
+
+
+def remesh(r: np.ndarray, z: np.ndarray, n_active: int, active_length: float) -> tuple[np.ndarray, np.ndarray]:
+    """Re-distribute nodes: uniform spacing over the first ``active_length`` of arc
+    from the apex, keep the original shank nodes beyond it."""
+    s = np.concatenate([[0], np.cumsum(np.hypot(np.diff(r), np.diff(z)))])
+    keep = s > active_length
+    s_new = np.linspace(0, active_length, n_active + 1)
+    r_new = np.interp(s_new, s, r); z_new = np.interp(s_new, s, z)
+    r_new[0] = 0.0
+    return np.concatenate([r_new, r[keep]]), np.concatenate([z_new, z[keep]])
+
+
+# ----------------------------------------------------------------------------
+# evolution
+# ----------------------------------------------------------------------------
+
+@dataclass
+class EvolutionConfig:
+    radius: float = 50.0            # initial apex radius (nm)
+    shank_angle_deg: float = 10.0
+    length_factor: float = 20.0     # shank length = length_factor * radius
+    n_active: int = 160             # panels on the evaporating cap
+    beta: float = 25.0              # sharpness of the evaporation rate
+    step_nm: float = 0.05           # max recession per step (larger steps go unstable)
+    n_steps: int = 200
+    smooth: int = 3                 # passes of 3-point smoothing on the normal speed
+
+
+@dataclass
+class StepResult:
+    r: np.ndarray                   # profile nodes before the step
+    z: np.ndarray
+    voltage: float                  # V needed so that max F/F_evap = 1
+    field: np.ndarray               # surface field at panel midpoints (V/nm)
+    ratio: np.ndarray               # F / F_evap per panel
+    evaporated_volume: np.ndarray   # nm^3 removed per panel during the step
+    phase: np.ndarray               # phase index per panel
+
+
+def evolve_step(r, z, specimen: LayeredSpecimen, cfg: EvolutionConfig, active_length: float):
+    p = Panels.from_profile(r, z)
+    sol = solve(r, z, 1.0)
+    rm, zm = p.mid
+    F_e = specimen.evaporation_field(zm)
+    ratio1 = sol.sigma / F_e                  # per volt
+    # only the cap region may evaporate: the open end of the truncated shank has
+    # an artificial edge field
+    s_mid = np.concatenate([[0], np.cumsum(p.length)])[:-1] + 0.5 * p.length
+    ratio1 = np.where(s_mid <= active_length, ratio1, 0.0)
+    V = 1.0 / ratio1.max()
+    ratio = ratio1 * V
+    speed = np.exp(cfg.beta * (ratio - 1.0))
+    for _ in range(cfg.smooth):
+        speed[1:-1] = 0.25 * speed[:-2] + 0.5 * speed[1:-1] + 0.25 * speed[2:]
+    dt = cfg.step_nm / speed.max()
+    dn = speed * dt                           # recession per panel (nm)
+    vol = dn * p.area
+    # node displacement: average of adjacent panels
+    nr, nz = p.normal
+    node_dn = np.zeros(len(r)); node_nr = np.zeros(len(r)); node_nz = np.zeros(len(r))
+    node_dn[:-1] += 0.5 * dn; node_dn[1:] += 0.5 * dn
+    node_nr[:-1] += nr; node_nr[1:] += nr; node_nz[:-1] += nz; node_nz[1:] += nz
+    node_dn[0] = dn[0]; node_dn[-1] = 0.0
+    nn = np.hypot(node_nr, node_nz); node_nr /= nn; node_nz /= nn
+    node_nr[0] = 0.0; node_nz[0] = 1.0       # apex moves along the axis
+    r_new = np.maximum(r - node_dn * node_nr, 0.0)
+    z_new = z - node_dn * node_nz
+    r_new, z_new = remesh(r_new, z_new, cfg.n_active, active_length)
+    res = StepResult(r, z, V, sol.sigma * V, ratio, vol, specimen.phase_index(zm))
+    return r_new, z_new, res, sol
+
+
+def run_evolution(specimen: LayeredSpecimen, cfg: EvolutionConfig, out_dir: str | os.PathLike,
+                  trajectories: bool = True, n_traj: int = 25, traj_every: int = 1,
+                  progress: bool = True) -> Path:
+    """Run (or resume) a shape-evolution simulation; one ``step_XXXXX.npz`` per step.
+
+    Resumable: re-running with the same ``out_dir`` skips finished steps, so it
+    can be launched with ``mem_gate run --resumable``. Each step file is written
+    atomically (temp file + rename).
+    """
+    from .trajectory import detector_mapping
+
+    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+    meta = {"config": asdict(cfg), "specimen": [asdict(m) for m in specimen.materials],
+            "boundaries": specimen.boundaries}
+    meta_path = out / "meta.json"
+    if meta_path.exists():
+        old = json.loads(meta_path.read_text())
+        if old != json.loads(json.dumps(meta)):
+            raise ValueError(f"{out} holds a run with different settings; use another folder")
+    else:
+        meta_path.write_text(json.dumps(meta, indent=1))
+
+    done = sorted(out.glob("step_*.npz"))
+    active_length = 1.6 * cfg.radius * (np.pi / 2 - np.deg2rad(cfg.shank_angle_deg))
+    if done:
+        last = np.load(done[-1])
+        r, z = last["r_next"], last["z_next"]     # already re-meshed
+        start = len(done)
+    else:
+        r, z = tip_profile(cfg.radius, cfg.shank_angle_deg, cfg.length_factor * cfg.radius,
+                           n=cfg.n_active * 2)
+        r, z = remesh(r, z, cfg.n_active, active_length)
+        start = 0
+
+    for k in range(start, cfg.n_steps):
+        r_next, z_next, res, sol = evolve_step(r, z, specimen, cfg, active_length)
+        extra = {}
+        if trajectories and k % traj_every == 0:
+            m = detector_mapping(sol, res.ratio, n_traj=n_traj)
+            extra = {"map_s": m["s"], "map_theta_launch": m["theta_launch"], "map_theta_det": m["theta_det"]}
+        tmp = out / f"step_{k:05d}.tmp.npz"
+        np.savez(tmp, r=res.r, z=res.z, r_next=r_next, z_next=z_next, voltage=res.voltage,
+                 field=res.field, ratio=res.ratio, volume=res.evaporated_volume, phase=res.phase, **extra)
+        os.replace(tmp, out / f"step_{k:05d}.npz")
+        if progress and k % 10 == 0:
+            print(f"step {k}: V = {res.voltage:.1f} V, apex z = {z[0]:.2f} nm", flush=True)
+        r, z = r_next, z_next
+    return out
