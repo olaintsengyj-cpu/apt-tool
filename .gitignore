@@ -1,0 +1,12 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+# experimental data stays out of git
+data/
+*.pos
+*.epos
+*.apt
+*.CSV
+*.csv
+*.ipynb_checkpoints
