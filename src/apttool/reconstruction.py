@@ -256,3 +256,124 @@ def fact_reconstruction(
     x, y, z, _ = _place(R, dz, df["theta"].to_numpy(), df["theta_x"].to_numpy(), df["theta_y"].to_numpy(), icf)
     out = pd.DataFrame({"x": x, "y": y, "z": z, "R": R, "dz_apex": dz, "ix": ix, "iy": iy}, index=df.index)
     return out, {"R_grid": R_grid, "z_grid": z_grid, "para": para}
+
+
+# ----------------------------------------------------------------------------
+# marker-layer self-calibration of the local imaged area
+# ----------------------------------------------------------------------------
+
+def marker_area_calibration(
+    df: pd.DataFrame,
+    grid: DetectorGrid,
+    rec: pd.DataFrame,
+    marker: np.ndarray,
+    areal_volume: float,
+    icf: float,
+    eta: float,
+    smooth: float = 1.5,
+    min_ions: int = 3,
+    window: tuple[float, float] = (0.02, 0.98),
+    amount: np.ndarray | None = None,
+    region: np.ndarray | None = None,
+    s_range: tuple[float, float] = (0.0, np.inf),
+    window_coarsen: int = 1,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-bin area correction from a layer whose amount per unit area is known.
+
+    A marker layer (e.g. a monolayer, or a film of known thickness) holds a known
+    atomic volume per unit specimen area, ``areal_volume`` (nm^3 per nm^2 = its
+    thickness in nm; for a MoS2 monolayer with per-atom volumes, 3 atoms x
+    11.6 nm^-2 x Omega). The ion volume a detector bin collects from it,
+    divided by ``eta``, gives the true specimen area that bin imaged while the
+    layer passed; the reconstruction assumed icf^2 R^2 bin_area. Their ratio
+    ``s`` is the local area magnification error (s > 1: the bin saw more area
+    than assumed, e.g. over a flat facet).
+
+    ``amount`` (optional, per ion, may be negative): what is summed instead of
+    the marker ions' volume, e.g. the number of Mo atoms minus a per-ion
+    background from overlapping peaks; ``areal_volume`` is then the marker
+    amount per nm^2 (11.6 Mo per nm^2 for a MoS2 monolayer). ``marker`` still
+    sets the sequence window.
+
+    With ``amount``, each bin's sequence window is where the cumulative amount
+    runs from ``window[0]`` to ``window[1]`` of its total (background-subtracted
+    excess), on bins merged ``window_coarsen`` x ``window_coarsen`` for
+    statistics; without it, the marker ions' sequence quantiles.
+
+    ``region`` (bool per bin, optional): bins where the layer is known to be
+    present and complete; s = 1 elsewhere (a layer that covers only part of the
+    specimen would otherwise read as a magnification error). ``s_range`` clips s.
+
+    ``rec`` is a first FaCt pass (its R column gives the radius in use).
+    Returns (s per bin, corrected volume per ion): the volumes of all ions in
+    a bin inside that bin's marker sequence window are divided by s, so a
+    second :func:`fact_reconstruction` pass with them gives the marker layer its
+    true thickness and puts everything below it at the right depth.
+    """
+    from scipy.ndimage import gaussian_filter
+
+    ix, iy = grid.assign(df["theta_x"].to_numpy(), df["theta_y"].to_numpy())
+    vol = df["volume"].to_numpy(np.float64)
+    seq = np.arange(len(df)) if "seq" not in df else df["seq"].to_numpy()
+    R = rec["R"].to_numpy()
+    nb = grid.shape
+    flat = ix * nb[1] + iy
+    m = np.asarray(marker, bool)
+    if amount is None:
+        V = np.bincount(flat[m], weights=vol[m], minlength=nb[0] * nb[1]).reshape(nb)
+    else:
+        V = np.bincount(flat, weights=np.asarray(amount, float), minlength=nb[0] * nb[1]).reshape(nb)
+    N = np.bincount(flat[m], minlength=nb[0] * nb[1]).reshape(nb)
+    R2 = np.bincount(flat[m], weights=R[m] ** 2, minlength=nb[0] * nb[1]).reshape(nb)
+    R2_all = np.bincount(flat, weights=R ** 2, minlength=nb[0] * nb[1]).reshape(nb)
+    N_all = np.bincount(flat, minlength=nb[0] * nb[1]).reshape(nb)
+    R2 = np.where(N > 0, R2 / np.maximum(N, 1), R2_all / np.maximum(N_all, 1))
+    inside = N_all > 0
+    A_assumed = np.where(inside, icf**2 * R2 * grid.bin_area, 0.0)
+    # ratio of smoothed sums (bins hold few marker ions), only where the marker was seen
+    Vs = gaussian_filter(V / eta, smooth)
+    As = gaussian_filter(areal_volume * A_assumed, smooth)
+    seen = gaussian_filter((N > 0).astype(float), smooth) > 0.5
+    s_s = np.where(seen & (As > 0), Vs / np.maximum(As, 1e-300), 1.0)
+    if region is not None:
+        s_s = np.where(np.asarray(region, bool), s_s, 1.0)
+    s_s = np.clip(s_s, *s_range)
+    vol_new = vol.copy()
+    nbins = nb[0] * nb[1]
+    lo = np.full(nbins, np.inf); hi = np.full(nbins, -np.inf)
+    if amount is None:
+        # sequence window of the marker ions per bin
+        order = np.argsort(flat[m], kind="stable")
+        fm, sm = flat[m][order], seq[m][order]
+        starts = np.searchsorted(fm, np.arange(nbins))
+        ends = np.searchsorted(fm, np.arange(nbins), side="right")
+        for b in np.nonzero(ends - starts >= min_ions)[0]:
+            q = np.sort(sm[starts[b]:ends[b]])
+            lo[b] = q[int(window[0] * (len(q) - 1))]; hi[b] = q[int(window[1] * (len(q) - 1))]
+    else:
+        # window from the cumulative excess amount, on coarsened bins
+        a = np.asarray(amount, float)
+        k = max(int(window_coarsen), 1)
+        nc = (-(-nb[0] // k), -(-nb[1] // k))
+        cflat = (ix // k) * nc[1] + (iy // k)
+        use = a != 0
+        order = np.lexsort((seq[use], cflat[use]))
+        cf, sq, am = cflat[use][order], seq[use][order], a[use][order]
+        starts = np.searchsorted(cf, np.arange(nc[0] * nc[1]))
+        ends = np.searchsorted(cf, np.arange(nc[0] * nc[1]), side="right")
+        clo = np.full(nc[0] * nc[1], np.inf); chi = np.full(nc[0] * nc[1], -np.inf)
+        for c in range(nc[0] * nc[1]):
+            if ends[c] - starts[c] < min_ions:
+                continue
+            cum = np.cumsum(am[starts[c]:ends[c]])
+            if cum[-1] <= 0:
+                continue
+            q = sq[starts[c]:ends[c]]
+            clo[c] = q[min(np.searchsorted(cum, window[0] * cum[-1]), len(q) - 1)]
+            chi[c] = q[min(np.searchsorted(cum, window[1] * cum[-1]), len(q) - 1)]
+        bi, bj = np.divmod(np.arange(nbins), nb[1])
+        cb = (bi // k) * nc[1] + (bj // k)
+        lo, hi = clo[cb], chi[cb]
+    inwin = (seq >= lo[flat]) & (seq <= hi[flat])
+    vol_new[inwin] = vol[inwin] / s_s.ravel()[flat[inwin]]
+    return s_s, vol_new
