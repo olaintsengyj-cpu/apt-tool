@@ -25,6 +25,7 @@ Usage (sim folder from validate_fact.py, or a new run with given fields):
 On the laptop launch through mem_gate with --resumable (the sim stage is resumable).
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -35,14 +36,14 @@ import apttool as at
 from apttool.sim import EvolutionConfig, LayeredSpecimen, Material, run_evolution, synthesize
 
 OUT = Path(sys.argv[1]); OUT.mkdir(parents=True, exist_ok=True)
-R0, ALPHA, TAN_MAX = 30.0, 10.0, 0.35
+R0, ALPHA, TAN_MAX = float(os.environ.get("R0", 30.0)), 10.0, 0.35   # env R0, N_ACTIVE, SEED
 TH_MAX = np.arctan(TAN_MAX)
 
 if sys.argv[2] == "new":
     MODEL, THICKNESS, F1, F2 = sys.argv[3], float(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
     EPS = {"conductor": (None, None), "dielectric": ((15.2, 6.2), (9.3, 11.5))}[MODEL]
     spec = LayeredSpecimen([Material("MoS2", F1, 0.0175, EPS[0]), Material("Al2O3", F2, 0.0085, EPS[1])], [-THICKNESS])
-    cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=120, n_steps=int((THICKNESS + 22) / 0.05),
+    cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=int(os.environ.get("N_ACTIVE", 120)), n_steps=int((THICKNESS + 22 * R0 / 30) / 0.05),
                           dielectric=MODEL != "conductor")
     SIM = OUT / "sim"
     run_evolution(spec, cfg, SIM, n_traj=12, traj_every=10, progress=False)
@@ -84,7 +85,7 @@ for f in sorted(SIM.glob("step_*.npz")):
 geo = {k: np.array([row[k] for row in rows]) for k in rows[0]}
 
 # ---------------------------------------------------------------- synthetic data + facet fit
-df = synthesize(SIM, fraction=0.1, seed=1)
+df = synthesize(SIM, fraction=float(os.environ.get("FRACTION", 0.1)), seed=int(os.environ.get("SEED", 1)))
 df = df[at.circular_roi(df, TAN_MAX)].reset_index(drop=True)
 V_cum = np.cumsum(df["volume"].to_numpy())             # ROI volume collected so far (eta = 1)
 thD = df["theta"].to_numpy()

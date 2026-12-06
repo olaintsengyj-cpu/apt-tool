@@ -11,6 +11,7 @@ sapphire ions in the 8 nm below the layer (independent of the calibration).
     python examples/validate_fact_calibrated.py RUN_DIR FACET_DEPTH THICKNESS [OUT]
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,12 +22,12 @@ from apttool.sim import synthesize
 
 RUN = Path(sys.argv[1]); FACET_DEPTH = float(sys.argv[2]); THICKNESS = float(sys.argv[3])
 OUT = Path(sys.argv[4]) if len(sys.argv) > 4 else RUN; OUT.mkdir(parents=True, exist_ok=True)
-R0, ALPHA, TAN_MAX, BINS = 30.0, 10.0, 0.35, 41
+R0, ALPHA, TAN_MAX, BINS = float(os.environ.get("R0", 30.0)), 10.0, 0.35, 41
 
 steps = sorted((RUN / "sim").glob("step_*.npz"))
 d_late = np.load(steps[-1 - (len(steps) - 1) % 10])
 ICF = float(np.median(d_late["map_theta_launch"][1:4] / d_late["map_theta_det"][1:4]))
-df = synthesize(RUN / "sim", fraction=0.1, seed=1)
+df = synthesize(RUN / "sim", fraction=float(os.environ.get("FRACTION", 0.1)), seed=int(os.environ.get("SEED", 1)))
 df = df[at.circular_roi(df, TAN_MAX)].reset_index(drop=True)
 is_mo = (df["ion"] == "MoS2").to_numpy()
 truth = -df["z_true"].to_numpy(); r_true = np.hypot(df.x_true, df.y_true).to_numpy()

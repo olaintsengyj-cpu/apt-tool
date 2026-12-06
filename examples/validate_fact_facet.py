@@ -18,6 +18,7 @@ first ion, so its offset is reported separately.
         python -I examples\\validate_fact_facet.py facet_out 5 2
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -29,19 +30,19 @@ from apttool.sim import EvolutionConfig, LayeredSpecimen, Material, run_evolutio
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "facet_out"); OUT.mkdir(exist_ok=True)
 FACET_DEPTH = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
 THICKNESS = float(sys.argv[3]) if len(sys.argv) > 3 else 2.0
-R0, ALPHA, TAN_MAX, BINS, F = 30.0, 10.0, 0.35, 41, 30.0
+R0, ALPHA, TAN_MAX, BINS, F = float(os.environ.get("R0", 30.0)), 10.0, 0.35, 41, 30.0
 TOP, BOTTOM = -FACET_DEPTH, -FACET_DEPTH - THICKNESS
 
 spec = LayeredSpecimen([Material("MoS2", F, 0.0175), Material("Al2O3", F, 0.0085)], [BOTTOM])
-cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=200, facet_depth=FACET_DEPTH,
-                      n_steps=int((FACET_DEPTH + THICKNESS + 20) / 0.05))
+cfg = EvolutionConfig(radius=R0, shank_angle_deg=ALPHA, n_active=int(os.environ.get("N_ACTIVE", 200)), facet_depth=FACET_DEPTH,
+                      n_steps=int((FACET_DEPTH + THICKNESS + 20 * R0 / 30) / 0.05))
 run_evolution(spec, cfg, OUT / "sim", n_traj=12, traj_every=10, progress=False)
 
 steps = sorted((OUT / "sim").glob("step_*.npz"))
 d_late = np.load(steps[-1 - (len(steps) - 1) % 10])
 ICF = float(np.median(d_late["map_theta_launch"][1:4] / d_late["map_theta_det"][1:4]))   # bulk value
 
-df = synthesize(OUT / "sim", fraction=0.1, seed=1)
+df = synthesize(OUT / "sim", fraction=float(os.environ.get("FRACTION", 0.1)), seed=int(os.environ.get("SEED", 1)))
 df_all = df
 in_fov = at.circular_roi(df_all, TAN_MAX)
 out_fov = df_all[~in_fov]          # evaporated but missed the detector ROI (shown grey)
